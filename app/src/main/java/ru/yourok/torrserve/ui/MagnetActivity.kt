@@ -62,6 +62,7 @@ class MagnetActivity : AppCompatActivity() {
     private var playPoster: String = ""
     private var playFiles: List<SiloApi.TorrentFile> = emptyList()
     private var playFile: SiloApi.TorrentFile? = null
+    private var currentToken: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -286,11 +287,15 @@ class MagnetActivity : AppCompatActivity() {
         val tabs = findViewById<LinearLayout>(R.id.magnet_tabs)
         val list = findViewById<RecyclerView>(R.id.magnet_files)
         if (filesSection == null) {
-            filesSection = FilesSection(this, tabs, list, onFileClick = { file ->
-                if (!running) return@FilesSection
-                pickedFile = file
-                pickLatch.countDown()
-            })
+            filesSection = FilesSection(
+                this, tabs, list,
+                onFileClick = { file ->
+                    if (!running) return@FilesSection
+                    pickedFile = file
+                    pickLatch.countDown()
+                },
+                onFileLongClick = { file -> toggleViewed(file) },
+            )
         }
         // Список файлов получает свою высоту: карточка целиком влезает в экран,
         // прокручивается только список, а не всё окно.
@@ -299,8 +304,35 @@ class MagnetActivity : AppCompatActivity() {
         list.layoutParams = (list.layoutParams as LinearLayout.LayoutParams).apply {
             height = listHeight
         }
-        filesSection?.submit(files, preferredFileId = preferredFileId(files))
-        filesSection?.focusPreferred()
+        val localViewed = prefs.localViewed(currentHash)
+        val merged = files.map { if (!it.viewed && it.id in localViewed) it.copy(viewed = true) else it }
+        filesSection?.submit(merged, preferredFileId = preferredFileId(merged))
+        filesSection?.focusNextToWatch()
+    }
+
+    private fun toggleViewed(file: SiloApi.TorrentFile) {
+        val target = !file.viewed
+        filesSection?.setViewed(file.id, target)
+        val hash = currentHash
+        val token = currentToken
+        val gen = flow
+        thread {
+            val err = SiloApi(prefs.serverUrl).setFileViewed(token, hash, file.id, target)
+            ui {
+                if (gen != flow) return@ui
+                if (err == null) {
+                    // Сервер сохранил отметку - локальный запасной вариант больше не нужен
+                    prefs.setLocalViewed(hash, file.id, false)
+                } else {
+                    // «Играть» без записи в базе: сервер отметки не хранит, держим локально
+                    prefs.setLocalViewed(hash, file.id, target)
+                    if (chosenAction != ACTION_PLAY) {
+                        filesSection?.setViewed(file.id, !target)
+                        toast(err)
+                    }
+                }
+            }
+        }
     }
 
     /** Последний воспроизведённый файл, иначе последний просмотренный. */
@@ -424,6 +456,7 @@ class MagnetActivity : AppCompatActivity() {
                 return@thread
             }
             currentHash = hash
+            currentToken = token
 
             if (action == ACTION_ADD) {
                 ui {
@@ -453,7 +486,7 @@ class MagnetActivity : AppCompatActivity() {
                 return@thread
             }
 
-            val playable = d.files.filter { isPlayable(it.name) }
+            val playable = d.files.filter { isPlayable(it.name) }.sortedWith(FileOrder.comparator)
             val file = if (playable.size == 1) {
                 playable.first()
             } else {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.doOnNextLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import ru.yourok.torrserve.R
@@ -14,8 +15,9 @@ import java.util.Locale
  * Список файлов раздачи с вкладками по типам: Видео / Аудио / Субтитры / Остальные.
  * Используется и в карточке торрента, и в окне добавления magnet-ссылки.
  *
- * Пустые вкладки не показываются. Если группа одна - вкладка остаётся как подпись,
- * но фокус на неё не встаёт (иначе приходится жать лишнюю кнопку).
+ * Файлы принудительно сортируются по имени ([FileOrder]): сервер не гарантирует порядок
+ * `file_stats`. Пустые вкладки не показываются. Если группа одна - вкладка остаётся
+ * как подпись, но фокус на неё не встаёт (иначе приходится жать лишнюю кнопку).
  */
 class FilesSection(
     private val context: Context,
@@ -31,6 +33,8 @@ class FilesSection(
     private var groups: Map<Kind, List<SiloApi.TorrentFile>> = emptyMap()
     private var selected: Kind? = null
     private var lastFocusedId: Int? = null
+    private var lastPlayedId: Int? = null
+    private var focusGeneration = 0
 
     init {
         list.layoutManager = LinearLayoutManager(context)
@@ -55,10 +59,14 @@ class FilesSection(
      */
     fun submit(files: List<SiloApi.TorrentFile>, preferredFileId: Int? = null): Boolean {
         val newGroups = buildGroups(files)
+        if (preferredFileId != null) lastPlayedId = preferredFileId
         if (newGroups == groups) {
             if (preferredFileId != null) lastFocusedId = preferredFileId
             return false
         }
+        val oldIds = groups.values.flatten().map { it.id }
+        val newIds = newGroups.values.flatten().map { it.id }
+        if (oldIds != newIds) lastFocusedId = null
         groups = newGroups
         if (selected !in groups.keys) {
             selected = when {
@@ -72,27 +80,75 @@ class FilesSection(
         return true
     }
 
-    /** Ставит фокус на последний просмотренный файл (или на первый). */
+    /** Обновляет отметку «просмотрено» у файла без пересоздания списка. */
+    fun setViewed(fileId: Int, viewed: Boolean) {
+        var changed = false
+        groups = groups.mapValues { (_, files) ->
+            if (files.none { it.id == fileId }) {
+                files
+            } else {
+                files.map { file ->
+                    if (file.id == fileId) {
+                        changed = true
+                        file.copy(viewed = viewed)
+                    } else {
+                        file
+                    }
+                }
+            }
+        }
+        if (changed) adapter.setViewed(fileId, viewed)
+    }
+
+    /** Прокручивает список и ставит фокус на следующую непросмотренную серию (или на последнюю). */
+    fun focusNextToWatch() {
+        val index = FileOrder.nextToWatchIndex(currentFiles(), lastPlayedId)
+        if (index >= 0) scrollAndFocus(index)
+    }
+
+    /** Ставит фокус на последний выбранный файл, иначе на следующую непросмотренную серию. */
     fun focusPreferred(preferredId: Int? = null) {
         if (preferredId != null) lastFocusedId = preferredId
         val files = currentFiles()
         if (files.isEmpty()) return
-        val index = files.indexOfFirst { it.id == lastFocusedId }.coerceAtLeast(0)
-        focusItem(index, 0)
+        val index = files.indexOfFirst { it.id == lastFocusedId }
+        if (index >= 0) scrollAndFocus(index) else focusNextToWatch()
     }
 
     /** Есть ли вкладки (файлы разных типов). */
     fun hasTabs(): Boolean = groups.size > 1
 
-    private fun focusItem(index: Int, attempt: Int) {
-        list.postDelayed({
+    /**
+     * Сначала прокручивает RecyclerView к [index] (раньше фокус искал только среди уже
+     * видимых строк и срывался на первую), затем после раскладки ставит на строку фокус.
+     */
+    private fun scrollAndFocus(index: Int) {
+        if (index !in 0 until adapter.itemCount) return
+        val gen = ++focusGeneration
+        list.post {
+            if (gen != focusGeneration) return@post
             list.descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
             list.isFocusable = false
-            val view = list.findViewHolderForAdapterPosition(index)?.itemView
-                ?: list.layoutManager?.findViewByPosition(index)
-            if (view?.requestFocus() == true || view?.requestFocusFromTouch() == true) return@postDelayed
-            if (attempt < FOCUS_RETRIES) focusItem(index, attempt + 1) else list.requestFocus()
-        }, 120)
+            val lm = list.layoutManager as? LinearLayoutManager
+            if (lm != null) {
+                lm.scrollToPositionWithOffset(index, if (index == 0) 0 else dp(ROW_CONTEXT_DP))
+            } else {
+                list.scrollToPosition(index)
+            }
+            list.doOnNextLayout {
+                if (gen != focusGeneration) return@doOnNextLayout
+                val manager = list.layoutManager as? LinearLayoutManager
+                // У последней строки не оставляем пустоту снизу - докручиваем до конца списка
+                val lastView = manager?.findViewByPosition(adapter.itemCount - 1)
+                if (lastView != null) {
+                    val gap = list.height - list.paddingBottom - lastView.bottom
+                    if (gap > 0) list.scrollBy(0, gap)
+                }
+                val target = list.findViewHolderForAdapterPosition(index)?.itemView
+                    ?: manager?.findViewByPosition(index)
+                if (target?.requestFocus() != true) target?.requestFocusFromTouch()
+            }
+        }
     }
 
     private fun rebuildTabs() {
@@ -143,7 +199,7 @@ class FilesSection(
     private fun buildGroups(all: List<SiloApi.TorrentFile>): Map<Kind, List<SiloApi.TorrentFile>> {
         val result = LinkedHashMap<Kind, List<SiloApi.TorrentFile>>()
         Kind.values().forEach { kind ->
-            val items = all.filter { kindOf(it.name) == kind }
+            val items = all.filter { kindOf(it.name) == kind }.sortedWith(FileOrder.comparator)
             if (items.isNotEmpty()) result[kind] = items
         }
         return result
@@ -191,6 +247,14 @@ class FilesSection(
             VH(android.view.LayoutInflater.from(parent.context)
                 .inflate(R.layout.item_file, parent, false))
 
+        fun setViewed(fileId: Int, viewed: Boolean) {
+            val index = data.indexOfFirst { it.id == fileId }
+            if (index >= 0 && data[index].viewed != viewed) {
+                data[index] = data[index].copy(viewed = viewed)
+                notifyItemChanged(index)
+            }
+        }
+
         override fun getItemCount() = data.size
 
         override fun onBindViewHolder(holder: VH, position: Int) {
@@ -208,13 +272,21 @@ class FilesSection(
                 onFileLongClick != null
             }
             holder.itemView.setOnKeyListener { _, keyCode, event ->
-                val up = keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP &&
-                    event.action == android.view.KeyEvent.ACTION_DOWN
-                if (up && position == 0 && groups.size > 1) {
-                    tabs.getChildAt(0)?.requestFocus()
-                    true
-                } else {
-                    false
+                val pos = holder.bindingAdapterPosition
+                when {
+                    keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP &&
+                        event.action == android.view.KeyEvent.ACTION_DOWN &&
+                        pos == 0 && groups.size > 1 -> {
+                        tabs.getChildAt(0)?.requestFocus()
+                        true
+                    }
+                    keyCode == android.view.KeyEvent.KEYCODE_MENU &&
+                        event.action == android.view.KeyEvent.ACTION_DOWN &&
+                        onFileLongClick != null && pos != RecyclerView.NO_POSITION -> {
+                        onFileLongClick.invoke(data[pos])
+                        true
+                    }
+                    else -> false
                 }
             }
         }
@@ -227,7 +299,8 @@ class FilesSection(
     }
 
     companion object {
-        private const val FOCUS_RETRIES = 12
+        /** Сколько места оставляем сверху при прокрутке, чтобы была видна предыдущая серия. */
+        private const val ROW_CONTEXT_DP = 68
 
         private val VIDEO_EXT = setOf(
             "mkv", "mp4", "m4v", "avi", "mov", "wmv", "webm", "ts", "m2ts", "mpg", "mpeg",

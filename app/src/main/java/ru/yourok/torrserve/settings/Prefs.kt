@@ -171,6 +171,18 @@ class Prefs(context: Context) {
     fun setLastFile(hash: String, fileId: Int) =
         prefs.edit().putInt("last_file|$hash", fileId).apply()
 
+    /** Локальные отметки «просмотрено» для раздач без записи в базе («Играть»). */
+    fun localViewed(hash: String): Set<Int> =
+        prefs.getStringSet("$KEY_LOCAL_VIEWED|$serverUrl|$hash", emptySet()).orEmpty()
+            .mapNotNull { it.toIntOrNull() }.toSet()
+
+    fun setLocalViewed(hash: String, fileId: Int, viewed: Boolean) {
+        val key = "$KEY_LOCAL_VIEWED|$serverUrl|$hash"
+        val current = prefs.getStringSet(key, emptySet()).orEmpty()
+        val updated = if (viewed) current + fileId.toString() else current - fileId.toString()
+        prefs.edit().putStringSet(key, updated).apply()
+    }
+
     companion object {
         private const val NAME = "silo_client"
         private const val KEY_SERVER_URL = "server_url"
@@ -185,6 +197,7 @@ class Prefs(context: Context) {
         private const val KEY_SORT = "sort_mode"
         private const val KEY_MAGNET_ACTION = "magnet_action"
         private const val KEY_MAGNET_REMEMBER = "magnet_remember"
+        private const val KEY_LOCAL_VIEWED = "local_viewed"
 
         /** Адрес локального сервера по умолчанию. */
         const val LOCAL_URL = "http://127.0.0.1:8090"
