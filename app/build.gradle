@@ -6,16 +6,17 @@ plugins {
 
 // Версия клиента: X в имени TorrServe_Silo.X.Client.apk.
 // Локально - значения по умолчанию; CI передаёт версию из тега: -PversionName=... -PversionCode=...
-def appVersionCode = (project.findProperty("versionCode") ?: 0).toString().toInteger()
-def appVersionName = (project.findProperty("versionName") ?: "Silo.0.Client").toString()
+def appVersionCode = (project.findProperty("versionCode") ?: 3).toString().toInteger()
+def appVersionName = (project.findProperty("versionName") ?: "Silo.3.Client").toString()
 
 // Ключи подписи лежат в папке keys/ (см. keys/README.md).
-def keystoreFile = rootProject.file("keys/freekeys.jks")
 def keystoreProps = new Properties()
 def propsFile = rootProject.file("keys/keystore.properties")
 if (propsFile.exists()) {
     propsFile.withInputStream { keystoreProps.load(it) }
 }
+def keystorePath = project.findProperty("storeFile") ?: keystoreProps.getProperty("storeFile")
+def keystoreFile = keystorePath ? rootProject.file(keystorePath.toString()) : rootProject.file("keys/freekeys.jks")
 def storePass = project.findProperty("storePassword") ?: keystoreProps.getProperty("storePassword")
 def keyAliasValue = project.findProperty("keyAlias") ?: keystoreProps.getProperty("keyAlias") ?: "freekeys"
 def keyPass = project.findProperty("keyPassword") ?: keystoreProps.getProperty("keyPassword") ?: storePass
