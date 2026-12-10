@@ -181,11 +181,23 @@ class MagnetActivity : AppCompatActivity() {
     }
 
     private fun bindCommon() {
-        findViewById<TextView>(R.id.magnet_name)?.apply {
-            val name = torrentName()
-            text = name
-            visibility = if (name.isBlank()) View.GONE else View.VISIBLE
+        val name = torrentName()
+        findViewById<TextView>(R.id.magnet_name)?.text = name
+        findViewById<View>(R.id.magnet_subtitle)?.visibility = View.GONE
+        bindPoster(extraPoster)
+        findViewById<View>(R.id.magnet_header)?.visibility =
+            if (name.isBlank() && extraPoster.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    /** Небольшой постер слева от названия: из extras вызывающего приложения или с сервера. */
+    private fun bindPoster(url: String) {
+        val poster = findViewById<PosterImageView>(R.id.magnet_poster) ?: return
+        if (url.isBlank()) {
+            poster.visibility = View.GONE
+            return
         }
+        poster.visibility = View.VISIBLE
+        PosterLoader.load(this, url, poster)
     }
 
     /** Окно не шире экрана: на телефоне 680dp не влезают. */
@@ -295,8 +307,10 @@ class MagnetActivity : AppCompatActivity() {
                     pickLatch.countDown()
                 },
                 onFileLongClick = { file -> toggleViewed(file) },
+                singleGroupSummary = findViewById(R.id.magnet_subtitle),
             )
         }
+        findViewById<View>(R.id.magnet_header)?.visibility = View.VISIBLE
         // Список файлов получает свою высоту: карточка целиком влезает в экран,
         // прокручивается только список, а не всё окно.
         val screenH = resources.displayMetrics.heightPixels
@@ -484,6 +498,12 @@ class MagnetActivity : AppCompatActivity() {
             if (d == null) {
                 ui { toast(getString(R.string.magnet_no_playable)); finishSafely() }
                 return@thread
+            }
+            ui {
+                if (gen == flow && d.poster.isNotBlank()) {
+                    bindPoster(d.poster)
+                    findViewById<View>(R.id.magnet_header)?.visibility = View.VISIBLE
+                }
             }
 
             val playable = d.files.filter { isPlayable(it.name) }.sortedWith(FileOrder.comparator)

@@ -25,6 +25,7 @@ class FilesSection(
     private val list: RecyclerView,
     private val onFileClick: (SiloApi.TorrentFile) -> Unit,
     private val onFileLongClick: ((SiloApi.TorrentFile) -> Unit)? = null,
+    private val singleGroupSummary: TextView? = null,
 ) {
 
     enum class Kind { VIDEO, AUDIO, SUBTITLES, OTHER }
@@ -153,11 +154,22 @@ class FilesSection(
 
     private fun rebuildTabs() {
         tabs.removeAllViews()
-        val many = groups.size > 1
+        val summary = singleGroupSummary
         if (groups.isEmpty()) {
             tabs.visibility = View.GONE
+            summary?.visibility = View.GONE
             return
         }
+        // Единственная группа в окне раздачи - подписью под названием, без плашки
+        if (groups.size == 1 && summary != null) {
+            tabs.visibility = View.GONE
+            val (kind, files) = groups.entries.first()
+            summary.text = context.getString(labelRes(kind)) + " " + files.size
+            summary.visibility = View.VISIBLE
+            return
+        }
+        summary?.visibility = View.GONE
+        val many = groups.size > 1
         tabs.visibility = View.VISIBLE
         groups.forEach { (kind, files) ->
             // Вкладки - тот же компонент выбора, что и плашки действий (docs/STYLE.md)
