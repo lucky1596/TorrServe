@@ -19,8 +19,9 @@ local.properties
 /.shots
 /.silo-test
 
-# Пароли подписи (см. keys/README.md)
+# Пароли и локальный ключ подписи (см. keys/README.md)
 keys/keystore.properties
+keys/release.jks
 
 .DS_Store
 

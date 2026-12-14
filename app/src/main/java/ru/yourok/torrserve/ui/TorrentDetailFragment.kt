@@ -141,7 +141,7 @@ class TorrentDetailFragment : Fragment(), Refreshable {
         view?.findViewById<TextView>(R.id.detail_no_files)?.visibility =
             if (d.files.isEmpty()) View.VISIBLE else View.GONE
 
-        // Фокус на последний воспроизведённый файл, иначе на последний просмотренный
+        // При открытии список прокручивается к следующей непросмотренной серии
         val preferred = prefs.lastFile(hash).takeIf { it >= 0 }
             ?: d.files.lastOrNull { it.viewed }?.id
         filesSection.submit(d.files, preferredFileId = preferred)
@@ -152,7 +152,7 @@ class TorrentDetailFragment : Fragment(), Refreshable {
                 delete.post { if (!delete.hasFocus()) delete.requestFocus() }
             } else {
                 focusGiven = true
-                filesSection.focusPreferred(preferred)
+                filesSection.focusNextToWatch()
             }
         }
     }
@@ -170,7 +170,7 @@ class TorrentDetailFragment : Fragment(), Refreshable {
         prefs.setLastFile(hash, file.id)
         val api = SiloApi(prefs.serverUrl)
         val token = prefs.activeToken
-        val playable = filesSection.videoFiles().ifEmpty { d.files }
+        val playable = filesSection.videoFiles().ifEmpty { d.files.sortedWith(FileOrder.comparator) }
         // Предзагрузка и выбор плеера - поверх этого же окна (MainActivity)
         (activity as? MainActivity)?.startPlayback(
             api = api,
@@ -184,9 +184,20 @@ class TorrentDetailFragment : Fragment(), Refreshable {
     }
 
     private fun toggleViewed(file: SiloApi.TorrentFile) {
+        val target = !file.viewed
+        filesSection.setViewed(file.id, target)
         thread {
-            val err = SiloApi(prefs.serverUrl).setFileViewed(prefs.activeToken, hash, file.id, !file.viewed)
-            ui.post { if (err != null) toast(err) else load() }
+            val err = SiloApi(prefs.serverUrl).setFileViewed(prefs.activeToken, hash, file.id, target)
+            ui.post {
+                if (!isAdded) return@post
+                if (err != null) {
+                    filesSection.setViewed(file.id, !target)
+                    toast(err)
+                } else {
+                    prefs.setLocalViewed(hash, file.id, false)
+                    load()
+                }
+            }
         }
     }
 
